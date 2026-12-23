@@ -13,11 +13,6 @@ A working, distraction-free Pomodoro focus timer. Open pomodoro.html directly in
 - Avoid unnecessary UI and distractions.
 - Keep the project easy to run, review, and extend.
 
-## License
-
-MIT
-
-
 ## Reliable timer behavior
 
 The timer uses a deadline rather than counting interval callbacks. Background
@@ -35,3 +30,7 @@ node --test test/timer.test.mjs
 ```
 
 GitHub Actions runs the tests on Windows and Ubuntu.
+
+## License
+
+MIT
