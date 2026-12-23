@@ -4,7 +4,7 @@ A simple, distraction-free Pomodoro focus timer.
 
 ## Status
 
-Initial repository setup.
+A working, distraction-free Pomodoro focus timer. Open pomodoro.html directly in a modern browser: no server, account, network, or dependencies needed. The timer is deadline-based, so background-tab throttling doesn't extend a session. Regression tests run on Windows and Ubuntu in GitHub Actions.
 
 ## Goals
 
