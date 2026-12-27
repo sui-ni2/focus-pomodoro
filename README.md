@@ -20,7 +20,8 @@ tab throttling does not extend a focus session; the display catches up when
 the tab wakes. While the page is open, moving the system clock backwards
 does not freeze the countdown. Pause preserves the remaining time, Reset
 cancels the previous deadline, and a focus session is counted only once.
-Breaks are never counted.
+Breaks are never counted. Selecting the current duration again keeps your
+progress. Use Reset to start it over or select a different duration to switch.
 
 When the browser permits session storage, refreshing the same tab restores
 its running or paused timer, selected duration, and completed focus count.

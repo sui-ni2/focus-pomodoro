@@ -254,8 +254,9 @@
   document.querySelectorAll('.tabs button').forEach(button => {
     button.onclick = () => {
       tick(); // Reconcile completion before replacing the active mode.
-      stopClock();
       const minutes = Number(button.dataset.min);
+      if (minutes * 60_000 === totalMs) return; // Reselecting isn't a Reset.
+      stopClock();
       totalMs = remainingMs = minutes * 60_000;
       isBreak = minutes !== 25;
       renderMode();

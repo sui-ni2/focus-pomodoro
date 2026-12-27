@@ -409,3 +409,44 @@ test("pausing and resuming after a backwards adjustment preserves actual remaini
   app.advance(500);
   assert.equal(app.elements.time.textContent, "24:58");
 });
+
+test("selecting the running duration leaves its original deadline and interval intact", () => {
+  const app = harness();
+  app.click("toggle");
+  app.advance(60_000);
+  app.switchTo(25);
+  assert.equal(app.elements.time.textContent, "24:00");
+  assert.equal(app.elements.toggle.textContent, "Pause");
+  assert.equal(app.activeTimers, 1);
+  app.advance(1_440_000);
+  assert.equal(app.elements.count.textContent, "Sessions completed: 1");
+});
+
+test("selecting the paused duration keeps the exact remainder for Resume and reload", () => {
+  const app = harness();
+  app.switchTo(5);
+  app.click("toggle");
+  app.advance(20_450);
+  app.click("toggle");
+  app.switchTo(5);
+  assert.equal(app.elements.toggle.textContent, "Resume");
+  assert.equal(app.activeTimers, 0);
+  const restored = app.reload(10_000);
+  assert.equal(restored.elements.time.textContent, "04:40");
+  restored.click("toggle");
+  restored.advance(550);
+  assert.equal(restored.elements.time.textContent, "04:39");
+});
+
+test("reselecting after a throttled deadline settles the session once without resetting it", () => {
+  const app = harness();
+  app.click("toggle");
+  app.elapseWithoutCallback(1_500_001);
+  app.switchTo(25);
+  app.switchTo(25);
+  assert.equal(app.elements.time.textContent, "00:00");
+  assert.equal(app.elements.count.textContent, "Sessions completed: 1");
+  assert.equal(app.activeTimers, 0);
+  app.click("reset");
+  assert.equal(app.elements.time.textContent, "25:00");
+});
