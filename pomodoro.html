@@ -60,6 +60,7 @@
   let remainingMs = totalMs;
   let timer = null;
   let deadlineMs = null;
+  let monotonicDeadlineMs = null;
   let sessions = 0;
   let isBreak = false;
 
@@ -145,7 +146,7 @@
       // Keep the saved wall-clock deadline, bounded by the saved remainder if
       // the system clock moved backwards while this tab was reloading.
       deadlineMs = Math.min(state.deadlineMs, Date.now() + remainingMs);
-      timer = setInterval(tick, 250);
+      startClock();
       toggleBtn.textContent = 'Pause';
       modeEl.textContent = isBreak ? 'On break…' : 'Focusing… stay with it.';
       tick(false);
@@ -160,10 +161,18 @@
     }
   }
 
+  function startClock() {
+    // A monotonic clock keeps advancing when wall time is moved backwards.
+    // Its origin is page-local, so only the wall deadline goes into storage.
+    monotonicDeadlineMs = Math.floor(performance.now()) + remainingMs;
+    timer = setInterval(tick, 250);
+  }
+
   function stopClock() {
     if (timer !== null) clearInterval(timer);
     timer = null;
     deadlineMs = null;
+    monotonicDeadlineMs = null;
   }
 
   function beep() {
@@ -202,7 +211,11 @@
 
   function tick(notify = true) {
     if (timer === null || deadlineMs === null) return;
-    remainingMs = Math.min(remainingMs, Math.max(0, deadlineMs - Date.now()));
+    const monoNow = Math.floor(performance.now());
+    remainingMs = Math.max(0, Math.min(deadlineMs - Date.now(), monotonicDeadlineMs - monoNow));
+    // If the monotonic clock stopped during sleep, carry the wall-clock
+    // catch-up forward rather than losing it on a later clock adjustment.
+    monotonicDeadlineMs = monoNow + remainingMs;
     render();
     if (remainingMs === 0) finish(notify);
   }
@@ -221,7 +234,7 @@
 
     if (remainingMs <= 0) remainingMs = totalMs;
     deadlineMs = Date.now() + remainingMs;
-    timer = setInterval(tick, 250);
+    startClock();
     toggleBtn.textContent = 'Pause';
     modeEl.textContent = isBreak ? 'On break…' : 'Focusing… stay with it.';
     saveState('running');
