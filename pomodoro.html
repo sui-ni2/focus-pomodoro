@@ -54,6 +54,8 @@
 </div>
 <script>
   const CIRC = 553;
+  const STORAGE_KEY = "focus-pomodoro.timer.v1";
+  const DURATIONS = [25, 5, 15];
   let totalMs = 25 * 60_000;
   let remainingMs = totalMs;
   let timer = null;
@@ -76,6 +78,86 @@
   function render() {
     timeEl.textContent = fmt(remainingMs);
     progEl.style.strokeDashoffset = CIRC * (1 - remainingMs / totalMs);
+  }
+
+  function saveState(phase) {
+    // Per-tab state only. Storage may be blocked, especially for file:// pages.
+    try {
+      window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
+        version: 1, minutes: totalMs / 60_000, phase, remainingMs, deadlineMs, sessions,
+      }));
+    } catch {
+      // A failed write must not leave a stale running deadline to be
+      // resurrected after Pause/Reset/Finish. Best-effort discard it.
+      try { window.sessionStorage.removeItem(STORAGE_KEY); } catch { /* storage blocked */ }
+    }
+  }
+
+  function readState() {
+    try {
+      const state = JSON.parse(window.sessionStorage.getItem(STORAGE_KEY));
+      if (!state || state.version !== 1 || !DURATIONS.includes(state.minutes) ||
+          !Number.isSafeInteger(state.sessions) || state.sessions < 0 ||
+          !Number.isSafeInteger(state.remainingMs) || state.remainingMs < 0 ||
+          state.remainingMs > state.minutes * 60_000) return null;
+      const full = state.minutes * 60_000;
+      const valid = state.phase === 'running'
+        ? Number.isSafeInteger(state.deadlineMs) && state.deadlineMs > 0 && state.remainingMs > 0
+        : state.deadlineMs === null && (
+            (state.phase === 'paused' && state.remainingMs > 0) ||
+            (state.phase === 'idle' && state.remainingMs === full) ||
+            (state.phase === 'finished' && state.remainingMs === 0)
+          );
+      return valid ? state : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function renderMode() {
+    document.querySelectorAll('.tabs button').forEach(tab => {
+      const active = Number(tab.dataset.min) === totalMs / 60_000;
+      tab.classList.remove('active');
+      if (active) tab.classList.add('active');
+      tab.setAttribute('aria-pressed', String(active));
+    });
+    progEl.style.stroke = isBreak ? 'var(--break)' : 'var(--accent)';
+  }
+
+  function completionMessage() {
+    if (isBreak) return 'Break over — back to focus!';
+    return sessions % 4 === 0
+      ? 'Nice streak — take a long break!'
+      : 'Focus done! Take a break.';
+  }
+
+  function restoreState() {
+    const state = readState();
+    if (!state) return;
+    totalMs = state.minutes * 60_000;
+    remainingMs = state.remainingMs;
+    sessions = state.sessions;
+    isBreak = state.minutes !== 25;
+    countEl.textContent = 'Sessions completed: ' + sessions;
+    renderMode();
+
+    if (state.phase === 'running') {
+      // Keep the saved wall-clock deadline, bounded by the saved remainder if
+      // the system clock moved backwards while this tab was reloading.
+      deadlineMs = Math.min(state.deadlineMs, Date.now() + remainingMs);
+      timer = setInterval(tick, 250);
+      toggleBtn.textContent = 'Pause';
+      modeEl.textContent = isBreak ? 'On break…' : 'Focusing… stay with it.';
+      tick(false);
+      if (timer !== null) saveState('running');
+    } else if (state.phase === 'paused') {
+      toggleBtn.textContent = 'Resume';
+      modeEl.textContent = isBreak ? 'Break paused' : 'Focus paused';
+    } else if (state.phase === 'finished') {
+      modeEl.textContent = completionMessage();
+    } else {
+      modeEl.textContent = isBreak ? 'Break mode' : 'Focus mode';
+    }
   }
 
   function stopClock() {
@@ -103,29 +185,26 @@
     }
   }
 
-  function finish() {
+  function finish(notify = true) {
     if (timer === null) return;
     stopClock();
     remainingMs = 0;
     render();
     toggleBtn.textContent = 'Start';
-    beep();
     if (!isBreak) {
       sessions += 1;
       countEl.textContent = 'Sessions completed: ' + sessions;
-      modeEl.textContent = sessions % 4 === 0
-        ? 'Nice streak — take a long break!'
-        : 'Focus done! Take a break.';
-    } else {
-      modeEl.textContent = 'Break over — back to focus!';
     }
+    modeEl.textContent = completionMessage();
+    saveState('finished');
+    if (notify) beep();
   }
 
-  function tick() {
+  function tick(notify = true) {
     if (timer === null || deadlineMs === null) return;
-    remainingMs = Math.max(0, deadlineMs - Date.now());
+    remainingMs = Math.min(remainingMs, Math.max(0, deadlineMs - Date.now()));
     render();
-    if (remainingMs === 0) finish();
+    if (remainingMs === 0) finish(notify);
   }
 
   toggleBtn.onclick = () => {
@@ -135,6 +214,7 @@
         stopClock();
         toggleBtn.textContent = 'Resume';
         modeEl.textContent = isBreak ? 'Break paused' : 'Focus paused';
+        saveState('paused');
       }
       return;
     }
@@ -144,6 +224,7 @@
     timer = setInterval(tick, 250);
     toggleBtn.textContent = 'Pause';
     modeEl.textContent = isBreak ? 'On break…' : 'Focusing… stay with it.';
+    saveState('running');
     render();
   };
 
@@ -153,29 +234,26 @@
     remainingMs = totalMs;
     toggleBtn.textContent = 'Start';
     modeEl.textContent = isBreak ? 'Break mode' : 'Focus mode';
+    saveState('idle');
     render();
   };
 
   document.querySelectorAll('.tabs button').forEach(button => {
     button.onclick = () => {
       tick(); // Reconcile completion before replacing the active mode.
-      document.querySelectorAll('.tabs button').forEach(tab => {
-        tab.classList.remove('active');
-        tab.setAttribute('aria-pressed', 'false');
-      });
-      button.classList.add('active');
-      button.setAttribute('aria-pressed', 'true');
       stopClock();
       const minutes = Number(button.dataset.min);
       totalMs = remainingMs = minutes * 60_000;
       isBreak = minutes !== 25;
-      progEl.style.stroke = isBreak ? 'var(--break)' : 'var(--accent)';
+      renderMode();
       toggleBtn.textContent = 'Start';
       modeEl.textContent = isBreak ? 'Break mode' : 'Focus mode';
+      saveState('idle');
       render();
     };
   });
 
+  restoreState();
   render();
 </script>
 </body>
