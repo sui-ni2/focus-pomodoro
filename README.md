@@ -25,8 +25,11 @@ progress. Use Reset to start it over or select a different duration to switch.
 
 When the browser permits session storage, refreshing the same tab restores
 its running or paused timer, selected duration, and completed focus count.
-An elapsed deadline is counted on reload, without a repeated count on
-subsequent refreshes. New independent tabs start their own timers; this is
+On a normal reload, time already spent on the page is kept even if the
+system clock was turned back. This checkpoint needs the browser to fire
+`pagehide`; a force-killed tab may not get a chance to save it. An elapsed
+deadline is counted on reload, without a repeated count on subsequent
+refreshes. New independent tabs start their own timers; this is
 not a cross-tab or permanent history. If storage is unavailable or its saved
 state is invalid, the timer still works normally for the current page.
 
