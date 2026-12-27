@@ -22,7 +22,7 @@ function memoryStorage() {
 }
 
 function harness({ initialNow = 0, storage = memoryStorage(), window = { sessionStorage: storage } } = {}) {
-  let now = initialNow, nextId = 1;
+  let now = initialNow, monotonic = 0, nextId = 1;
   const timers = new Map();
   const elements = Object.fromEntries(
     ["time", "mode", "prog", "toggle", "count", "reset"].map(id => [id, { textContent: "", style: {}, onclick: null }])
@@ -45,6 +45,7 @@ function harness({ initialNow = 0, storage = memoryStorage(), window = { session
   vm.runInNewContext(match[1], {
     document, window,
     Date: { now: () => now },
+    performance: { now: () => monotonic },
     setInterval(callback) {
       const id = nextId++;
       timers.set(id, callback);
@@ -59,9 +60,11 @@ function harness({ initialNow = 0, storage = memoryStorage(), window = { session
     switchTo(minutes) { tabs.find(t => Number(t.dataset.min) === minutes).onclick(); },
     advance(ms) {
       now += ms;
+      monotonic += ms;
       for (const callback of [...timers.values()]) callback();
     },
-    elapseWithoutCallback(ms) { now += ms; },
+    elapseWithoutCallback(ms) { now += ms; monotonic += Math.max(0, ms); },
+    shiftWall(ms) { now += ms; },
     get activeTimers() { return timers.size; },
   };
 }
@@ -362,4 +365,47 @@ test("pausing after a backwards system clock change does not save an invalid rem
   assert.equal(paused.elements.time.textContent, "24:30");
   assert.equal(paused.elements.toggle.textContent, "Resume");
   assert.equal(paused.activeTimers, 0);
+});
+
+test("running countdown keeps advancing after the OS clock is set back", () => {
+  const app = harness({ initialNow: 10_000_000 });
+  app.click("toggle");
+  app.advance(10_000);
+  app.shiftWall(-3_600_000);
+  app.advance(15_000);
+  assert.equal(app.elements.time.textContent, "24:35");
+  app.advance(1_475_000);
+  assert.equal(app.elements.mode.textContent, "Focus done! Take a break.");
+  app.advance(3_600_000);
+  assert.equal(app.elements.count.textContent, "Sessions completed: 1");
+  assert.equal(app.activeTimers, 0);
+});
+
+test("time already elapsed during system sleep is not lost on a later wall-clock correction", () => {
+  const app = harness({ initialNow: 10_000_000 });
+  app.switchTo(5);
+  app.click("toggle");
+  // On some systems the monotonic clock stops during sleep; the wall deadline catches up.
+  app.shiftWall(290_000);
+  app.advance(1_000);
+  assert.equal(app.elements.time.textContent, "00:09");
+  app.shiftWall(-3_600_000);
+  app.advance(9_000);
+  assert.equal(app.elements.mode.textContent, "Break over — back to focus!");
+  assert.equal(app.elements.count.textContent, "Sessions completed: 0");
+  assert.equal(app.activeTimers, 0);
+});
+
+test("pausing and resuming after a backwards adjustment preserves actual remaining time", () => {
+  const app = harness({ initialNow: 10_000_000 });
+  app.click("toggle");
+  app.advance(250);
+  app.shiftWall(-3_600_000);
+  app.elapseWithoutCallback(1_250);
+  app.click("toggle");
+  assert.equal(JSON.parse(app.storage.getItem(STORAGE_KEY)).remainingMs, 1_498_500);
+  app.advance(60_000);
+  app.click("toggle");
+  app.advance(500);
+  assert.equal(app.elements.time.textContent, "24:58");
 });
