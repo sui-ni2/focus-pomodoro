@@ -267,6 +267,14 @@
     };
   });
 
+  window.addEventListener('pagehide', () => {
+    // Checkpoint while this document's monotonic clock is still available.
+    tick(false);
+    if (timer === null) return; // Paused, idle, or just finished.
+    deadlineMs = Math.min(deadlineMs, Date.now() + remainingMs);
+    saveState('running');
+  });
+
   restoreState();
   render();
 </script>

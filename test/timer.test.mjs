@@ -23,7 +23,7 @@ function memoryStorage() {
 
 function harness({ initialNow = 0, storage = memoryStorage(), window = { sessionStorage: storage } } = {}) {
   let now = initialNow, monotonic = 0, nextId = 1;
-  const timers = new Map();
+  const timers = new Map(), listeners = new Map();
   const elements = Object.fromEntries(
     ["time", "mode", "prog", "toggle", "count", "reset"].map(id => [id, { textContent: "", style: {}, onclick: null }])
   );
@@ -43,7 +43,9 @@ function harness({ initialNow = 0, storage = memoryStorage(), window = { session
     },
   };
   vm.runInNewContext(match[1], {
-    document, window,
+    document, window: Object.assign(Object.create(window), {
+      addEventListener(name, callback) { listeners.set(name, callback); },
+    }),
     Date: { now: () => now },
     performance: { now: () => monotonic },
     setInterval(callback) {
@@ -55,6 +57,7 @@ function harness({ initialNow = 0, storage = memoryStorage(), window = { session
   }, { filename: "pomodoro.html" });
   return {
     elements, tabs, storage,
+    pagehide() { listeners.get("pagehide")?.(); },
     reload(elapsed = 0) { return harness({ initialNow: now + elapsed, storage, window }); },
     click(id) { elements[id].onclick(); },
     switchTo(minutes) { tabs.find(t => Number(t.dataset.min) === minutes).onclick(); },
@@ -449,4 +452,44 @@ test("reselecting after a throttled deadline settles the session once without re
   assert.equal(app.activeTimers, 0);
   app.click("reset");
   assert.equal(app.elements.time.textContent, "25:00");
+});
+
+test("normal reload after a backwards clock adjustment preserves elapsed running time", () => {
+  const app = harness({ initialNow: 10_000_000 });
+  app.click("toggle");
+  app.advance(300_000);
+  app.shiftWall(-3_600_000);
+  app.advance(60_000);
+  assert.equal(app.elements.time.textContent, "19:00");
+  app.pagehide();
+  const restored = app.reload();
+  assert.equal(restored.elements.time.textContent, "19:00");
+  restored.advance(1_140_000);
+  assert.equal(restored.elements.count.textContent, "Sessions completed: 1");
+});
+
+test("leaving a page with a delayed overdue callback settles focus once, silently", () => {
+  let audioCalls = 0;
+  const storage = memoryStorage();
+  const window = { sessionStorage: storage, get AudioContext() { audioCalls++; } };
+  const app = harness({ initialNow: 10_000_000, storage, window });
+  app.click("toggle");
+  app.advance(1_490_000);
+  app.shiftWall(-3_600_000);
+  app.elapseWithoutCallback(10_000);
+  app.pagehide();
+  const restored = app.reload();
+  assert.equal(restored.elements.time.textContent, "00:00");
+  assert.equal(restored.elements.count.textContent, "Sessions completed: 1");
+  restored.pagehide();
+  assert.equal(restored.reload().elements.count.textContent, "Sessions completed: 1");
+  assert.equal(audioCalls, 0);
+});
+
+test("a pagehide checkpoint does not pause a running timer during time away", () => {
+  const app = harness({ initialNow: 10_000_000 });
+  app.click("toggle");
+  app.advance(300_000);
+  app.pagehide();
+  assert.equal(app.reload(20_000).elements.time.textContent, "19:40");
 });
