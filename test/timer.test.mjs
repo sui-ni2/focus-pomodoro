@@ -10,16 +10,28 @@ const html = readFileSync(path.join(root, "pomodoro.html"), "utf8");
 const match = html.match(/<script>([\s\S]*?)<\/script>/);
 assert.ok(match, "inline offline-compatible timer script must exist");
 
-function harness() {
-  let now = 0, nextId = 1;
+const STORAGE_KEY = "focus-pomodoro.timer.v1";
+
+function memoryStorage() {
+  const values = new Map();
+  return {
+    getItem(key) { return values.get(key) ?? null; },
+    setItem(key, value) { values.set(key, String(value)); },
+    removeItem(key) { values.delete(key); },
+  };
+}
+
+function harness({ initialNow = 0, storage = memoryStorage(), window = { sessionStorage: storage } } = {}) {
+  let now = initialNow, nextId = 1;
   const timers = new Map();
   const elements = Object.fromEntries(
     ["time", "mode", "prog", "toggle", "count", "reset"].map(id => [id, { textContent: "", style: {}, onclick: null }])
   );
+  elements.count.textContent = "Sessions completed: 0";
   const tabs = [25, 5, 15].map(minutes => ({
     dataset: { min: String(minutes) },
     classList: { add() {}, remove() {} },
-    attributes: {},
+    attributes: { "aria-pressed": String(minutes === 25) },
     setAttribute(name, value) { this.attributes[name] = value; },
     onclick: null,
   }));
@@ -31,7 +43,7 @@ function harness() {
     },
   };
   vm.runInNewContext(match[1], {
-    document, window: {},
+    document, window,
     Date: { now: () => now },
     setInterval(callback) {
       const id = nextId++;
@@ -41,7 +53,8 @@ function harness() {
     clearInterval(id) { timers.delete(id); },
   }, { filename: "pomodoro.html" });
   return {
-    elements, tabs,
+    elements, tabs, storage,
+    reload(elapsed = 0) { return harness({ initialNow: now + elapsed, storage, window }); },
     click(id) { elements[id].onclick(); },
     switchTo(minutes) { tabs.find(t => Number(t.dataset.min) === minutes).onclick(); },
     advance(ms) {
@@ -91,7 +104,7 @@ test("a break does not count as a completed focus session", () => {
   app.click("toggle");
   app.advance(300_000);
   assert.equal(app.elements.time.textContent, "00:00");
-  assert.equal(app.elements.count.textContent, "");
+  assert.equal(app.elements.count.textContent, "Sessions completed: 0");
   assert.equal(app.elements.mode.textContent, "Break over — back to focus!");
 });
 
@@ -165,7 +178,188 @@ test("Reset and mode switching before deadline still cancel, without credit", ()
     app.elapseWithoutCallback(25 * 60_000 - 1);
     if (action === "reset") app.click("reset");
     else app.switchTo(5);
-    assert.equal(app.elements.count.textContent, "");
+    assert.equal(app.elements.count.textContent, "Sessions completed: 0");
     assert.equal(app.activeTimers, 0);
   }
+});
+
+test("reload restores an active focus timer and counts completion once", () => {
+  const app = harness();
+  app.click("toggle");
+  app.advance(90_000);
+  const restored = app.reload(5_000);
+  assert.equal(restored.elements.time.textContent, "23:25");
+  assert.equal(restored.elements.toggle.textContent, "Pause");
+  assert.equal(restored.activeTimers, 1);
+  restored.advance(1_405_000);
+  assert.equal(restored.elements.time.textContent, "00:00");
+  assert.equal(restored.elements.count.textContent, "Sessions completed: 1");
+  assert.equal(restored.activeTimers, 0);
+  const completed = restored.reload(10_000);
+  assert.equal(completed.elements.time.textContent, "00:00");
+  assert.equal(completed.elements.count.textContent, "Sessions completed: 1");
+  assert.equal(completed.elements.mode.textContent, "Focus done! Take a break.");
+  assert.equal(completed.activeTimers, 0);
+  completed.click("toggle");
+  completed.advance(1_000);
+  assert.equal(completed.elements.time.textContent, "24:59");
+  assert.equal(completed.elements.count.textContent, "Sessions completed: 1");
+});
+
+test("paused break retains mode and exact subsecond remaining time after reload", () => {
+  const app = harness();
+  app.switchTo(5);
+  app.click("toggle");
+  app.advance(1_450);
+  app.click("toggle");
+  const restored = app.reload(30_000);
+  assert.equal(restored.elements.time.textContent, "04:59");
+  assert.equal(restored.elements.toggle.textContent, "Resume");
+  assert.equal(restored.elements.mode.textContent, "Break paused");
+  assert.deepEqual(restored.tabs.map(t => t.attributes["aria-pressed"]), ["false", "true", "false"]);
+  assert.equal(restored.activeTimers, 0);
+  restored.click("toggle");
+  restored.advance(550);
+  assert.equal(restored.elements.time.textContent, "04:58");
+  restored.advance(298_000);
+  assert.equal(restored.elements.time.textContent, "00:00");
+  assert.equal(restored.elements.count.textContent, "Sessions completed: 0");
+  assert.equal(restored.reload().elements.mode.textContent, "Break over — back to focus!");
+});
+
+test("overdue reload settles stored deadline exactly once without an interval callback", () => {
+  const app = harness();
+  app.click("toggle");
+  const restored = app.reload(25 * 60_000 + 25_000);
+  assert.equal(restored.elements.time.textContent, "00:00");
+  assert.equal(restored.elements.count.textContent, "Sessions completed: 1");
+  assert.equal(restored.activeTimers, 0);
+  const again = restored.reload(999_000);
+  assert.equal(again.elements.count.textContent, "Sessions completed: 1");
+  assert.equal(again.activeTimers, 0);
+});
+
+test("reset and duration change persist without resurrecting a cancelled deadline", () => {
+  const app = harness();
+  app.click("toggle");
+  app.advance(1_500_000);
+  app.click("toggle");
+  app.advance(10_000);
+  app.click("reset");
+  const reset = app.reload(2_000_000);
+  assert.equal(reset.elements.time.textContent, "25:00");
+  assert.equal(reset.activeTimers, 0);
+  assert.equal(reset.elements.count.textContent, "Sessions completed: 1");
+  reset.switchTo(15);
+  const switched = reset.reload(1_000);
+  assert.equal(switched.elements.time.textContent, "15:00");
+  assert.equal(switched.activeTimers, 0);
+  assert.deepEqual(switched.tabs.map(t => t.attributes["aria-pressed"]), ["false", "false", "true"]);
+  assert.equal(switched.elements.count.textContent, "Sessions completed: 1");
+});
+
+test("an independent tab does not share this tab's timer state", () => {
+  const app = harness();
+  app.click("toggle");
+  app.advance(1_500_000);
+  const fresh = harness();
+  assert.equal(fresh.elements.time.textContent, "25:00");
+  assert.equal(fresh.elements.count.textContent, "Sessions completed: 0");
+  assert.equal(fresh.activeTimers, 0);
+});
+
+test("invalid stored state fails softly and is replaced by the next valid action", () => {
+  const valid = { version: 1, minutes: 25, phase: "running", sessions: 1, remainingMs: 1_500_000, deadlineMs: 1_500_001 };
+  for (const raw of [
+    "{", "null", "[]",
+    JSON.stringify({ ...valid, version: 2 }),
+    JSON.stringify({ ...valid, minutes: 60 }),
+    JSON.stringify({ ...valid, phase: "unknown" }),
+    JSON.stringify({ ...valid, sessions: -1 }),
+    JSON.stringify({ ...valid, remainingMs: -1 }),
+    JSON.stringify({ ...valid, remainingMs: 1_500_001 }),
+    JSON.stringify({ ...valid, deadlineMs: null }),
+    JSON.stringify({ ...valid, deadlineMs: "1500001" }),
+    JSON.stringify({ ...valid, phase: "paused" }),
+    JSON.stringify({ ...valid, phase: "finished", deadlineMs: null }),
+    JSON.stringify({ ...valid, phase: "idle", deadlineMs: null, remainingMs: 10 }),
+  ]) {
+    const storage = memoryStorage();
+    storage.setItem(STORAGE_KEY, raw);
+    const app = harness({ storage });
+    assert.equal(app.elements.time.textContent, "25:00", raw);
+    assert.equal(app.elements.count.textContent, "Sessions completed: 0", raw);
+    assert.equal(app.activeTimers, 0, raw);
+    app.click("toggle");
+    const recovered = app.reload(1_000);
+    assert.equal(recovered.elements.time.textContent, "24:59", raw);
+    assert.equal(recovered.activeTimers, 1, raw);
+  }
+});
+
+test("unavailable or unwritable storage does not interrupt the in-memory timer", () => {
+  for (const window of [
+    {},
+    { get sessionStorage() { throw new Error("blocked"); } },
+    { sessionStorage: { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); } } },
+    { sessionStorage: { getItem() { return null; }, setItem() { throw new Error("quota"); } } },
+  ]) {
+    const app = harness({ window });
+    app.click("toggle");
+    app.advance(1_500_000);
+    assert.equal(app.elements.time.textContent, "00:00");
+    assert.equal(app.elements.count.textContent, "Sessions completed: 1");
+    assert.equal(app.activeTimers, 0);
+  }
+});
+
+test("a backwards clock at reload cannot restore more than the last stored remainder", () => {
+  const app = harness({ initialNow: 100_000 });
+  app.click("toggle");
+  app.advance(30_000);
+  const mid = app.reload();
+  assert.equal(mid.elements.time.textContent, "24:30");
+  const resetClock = mid.reload(-100_000);
+  assert.equal(resetClock.elements.time.textContent, "24:30");
+  resetClock.advance(1_000);
+  assert.equal(resetClock.elements.time.textContent, "24:29");
+});
+
+test("failed state update discards a stale running deadline when removal is available", () => {
+  for (const action of ["pause", "reset", "finish"]) {
+    const backing = memoryStorage();
+    let failWrites = false;
+    const storage = {
+      getItem(key) { return backing.getItem(key); },
+      setItem(key, value) {
+        if (failWrites) throw new Error("quota");
+        backing.setItem(key, value);
+      },
+      removeItem(key) { backing.removeItem(key); },
+    };
+    const app = harness({ storage });
+    app.click("toggle");
+    assert.equal(JSON.parse(backing.getItem(STORAGE_KEY)).phase, "running");
+    app.advance(1_000);
+    failWrites = true;
+    if (action === "pause") app.click("toggle");
+    else if (action === "reset") app.click("reset");
+    else app.advance(1_499_000);
+    assert.equal(backing.getItem(STORAGE_KEY), null);
+    assert.equal(app.activeTimers, 0);
+    assert.equal(app.reload().activeTimers, 0);
+  }
+});
+
+test("pausing after a backwards system clock change does not save an invalid remainder", () => {
+  const app = harness({ initialNow: 200_000 });
+  app.click("toggle");
+  app.advance(30_000);
+  app.elapseWithoutCallback(-100_000);
+  app.click("toggle");
+  assert.equal(app.elements.time.textContent, "24:30");
+  const paused = app.reload();
+  assert.equal(paused.elements.time.textContent, "24:30");
+  assert.equal(paused.elements.toggle.textContent, "Resume");
+  assert.equal(paused.activeTimers, 0);
 });

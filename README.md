@@ -20,6 +20,13 @@ tab throttling does not extend a focus session; the display catches up when
 the tab wakes. Pause preserves the remaining time, Reset cancels the previous
 deadline, and a focus session is counted only once. Breaks are never counted.
 
+When the browser permits session storage, refreshing the same tab restores
+its running or paused timer, selected duration, and completed focus count.
+An elapsed deadline is counted on reload, without a repeated count on
+subsequent refreshes. New independent tabs start their own timers; this is
+not a cross-tab or permanent history. If storage is unavailable or its saved
+state is invalid, the timer still works normally for the current page.
+
 Open `pomodoro.html` directly in a modern browser. No server, account,
 network, or dependencies are needed; optional audio may be blocked.
 
