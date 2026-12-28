@@ -152,6 +152,11 @@ test("timer status and duration selection are accessible without distracting ann
   assert.equal(app.elements.mode.textContent, "Focus done! Take a break.");
 });
 
+test("forced colors keep a visible non-color cue on the pressed duration", () => {
+  const selection = html.match(/@media\s*\(forced-colors:\s*active\)\s*\{\s*\.tabs button\[aria-pressed="true"\]\s*\{([^}]+)\}/);
+  assert.match(selection?.[1] ?? "", /text-decoration(?:-line)?:\s*underline\b/);
+});
+
 test("overdue focus is counted when Reset is clicked before a throttled callback", () => {
   const app = harness();
   app.click("toggle");
